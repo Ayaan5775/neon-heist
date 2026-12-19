@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Neon Heist</title>
+<style>
+  :root { --neon:#00f0ff; --pink:#ff2d95; --gold:#ffd166; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; padding:0; height:100%; overflow:hidden; background:#05060a; }
+  body { font-family:"Segoe UI",system-ui,-apple-system,sans-serif; color:#e8f6ff; touch-action:none; user-select:none; }
+  #game { display:block; position:absolute; inset:0; }
+  .hud { position:absolute; inset:0; pointer-events:none; padding:12px; display:flex; flex-direction:column; justify-content:space-between; }
+  .top { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
+  .pill { background:rgba(6,12,22,.72); border:1px solid rgba(0,240,255,.35); border-radius:10px; padding:6px 12px; font-size:14px; letter-spacing:.06em; box-shadow:0 0 18px rgba(0,240,255,.18); }
+  .pill b { color:var(--neon); font-weight:600; }
+  .pill.warn { border-color:var(--pink); color:#ffd9ea; box-shadow:0 0 18px rgba(255,45,149,.35); }
+  #timer { font-size:20px; font-variant-numeric:tabular-nums; }
+  #timer.low { color:var(--pink); animation:pulse .6s infinite alternate; }
+  @keyframes pulse { to { opacity:.45 } }
+  #toast { position:absolute; left:50%; top:78px; transform:translateX(-50%); background:rgba(0,240,255,.12); border:1px solid var(--neon); border-radius:8px; padding:8px 16px; font-size:14px; opacity:0; transition:opacity .3s; white-space:nowrap; }
+  #toast.on { opacity:1; }
+  .screen { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; background:rgba(4,6,12,.86); text-align:center; padding:24px; }
+  .screen.hide { display:none; }
+  h1 { margin:0; font-size:clamp(32px,9vw,60px); letter-spacing:.14em; color:#fff; text-shadow:0 0 12px var(--neon),0 0 38px rgba(0,240,255,.55); }
+  h1 span { color:var(--pink); text-shadow:0 0 12px var(--pink),0 0 38px rgba(255,45,149,.55); }
+  .sub { max-width:520px; font-size:14px; line-height:1.7; color:#9fc4d8; }
+  .keys { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; font-size:12px; color:#8fb6ca; }
+  .keys span { border:1px solid rgba(0,240,255,.28); border-radius:6px; padding:4px 9px; }
+  button { font-family:inherit; font-size:16px; letter-spacing:.12em; padding:14px 34px; border-radius:10px; border:1px solid var(--neon); background:rgba(0,240,255,.1); color:#eafcff; cursor:pointer; transition:.15s; }
+  button:active { transform:scale(.97); }
+  button:hover { background:rgba(0,240,255,.22); box-shadow:0 0 26px rgba(0,240,255,.45); }
+  #stats { font-size:15px; line-height:2; color:#bfe6f5; }
+  #stats b { color:var(--gold); }
+  /* touch controls */
+  #touch { position:absolute; inset:0; pointer-events:none; display:none; }
+  #touch.on { display:block; }
+  .stick { position:absolute; left:18px; bottom:22px; width:132px; height:132px; border-radius:50%; border:1px solid rgba(0,240,255,.3); background:rgba(0,240,255,.06); pointer-events:auto; }
+  .nub { position:absolute; left:50%; top:50%; width:56px; height:56px; margin:-28px 0 0 -28px; border-radius:50%; background:rgba(0,240,255,.28); border:1px solid var(--neon); }
+  .btn { position:absolute; right:20px; border-radius:50%; border:1px solid var(--pink); background:rgba(255,45,149,.14); color:#ffe4f1; display:flex; align-items:center; justify-content:center; font-size:11px; letter-spacing:.08em; pointer-events:auto; }
+  #brake { width:104px; height:104px; bottom:26px; }
+  #boost { width:78px; height:78px; bottom:150px; border-color:var(--gold); background:rgba(255,209,102,.14); color:#ffeec2; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div class="hud">
+  <div class="top">
+    <div>
+      <div class="pill">LOOT <b id="loot">0</b> / <span id="goal">5</span></div>
+      <div class="pill" id="statusPill" style="margin-top:6px">STATUS <b id="status">FREE</b></div>
+    </div>
+    <div class="pill" id="timer">60.0</div>
+  </div>
+  <div id="toast"></div>
+</div>
+
+<div id="touch">
+  <div class="stick" id="stick"><div class="nub" id="nub"></div></div>
+  <div class="btn" id="brake">BRAKE</div>
+  <div class="btn" id="boost">NOS</div>
+</div>
+
+<div class="screen" id="start">
+  <h1>NEON <span>HEIST</span></h1>
+  <div class="sub">Grab <b>5 loot bags</b> from the glowing drop points, then reach the <b style="color:#ff2d95">safehouse</b> before the timer hits zero. Traffic is live — hit it and you lose speed. The cops are watching.</div>
+  <div class="keys"><span>WASD / ARROWS — DRIVE</span><span>SPACE — HANDBRAKE</span><span>SHIFT — NOS</span><span>TOUCH — STICK + BUTTONS</span></div>
+  <button id="playBtn">START HEIST</button>
+</div>
+
+<div class="screen hide" id="over">
+  <h1 id="overTitle">BUSTED</h1>
+  <div id="stats"></div>
+  <button id="againBtn">RUN IT AGAIN</button>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const cvs = document.getElementById('game');
+  const ctx = cvs.getContext('2d');
+  let W = 0, H = 0, DPR = 1;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    cvs.width = Math.floor(W * DPR); cvs.height = Math.floor(H * DPR);
+    cvs.style.width = W + 'px'; cvs.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------- world ----------
+  const GRID = 6;            // blocks per side
+  const BLOCK = 520;         // block size
+  const ROAD = 150;          // road width
+  const CELL = BLOCK + ROAD;
+  const WORLD = GRID * CELL + ROAD;
+  const SAFEHOUSE = { x: CELL * 0.5, y: WORLD - CELL * 0.5, r: 74 };
+
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const angDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+
+  // ---------- state ----------
+  let state = 'menu';   // menu | play | over
+  let car, traffic, loot, particles, score, timeLeft, goal, safeOpen, best = 0, camera, shake;
+
+  function roadCenterLine(i) { return ROAD / 2 + i * CELL; }
+  function blockOrigin(i) { return ROAD + i * CELL; }
+
+  function newGame() {
+    car = { x: roadCenterLine(2), y: roadCenterLine(2), vx: 0, vy: 0, angle: 0, speed: 0, steer: 0, nos: 1, nosCool: 0, hitCool: 0, slip: 0 };
+    traffic = [];
+    loot = [];
+    particles = [];
+    goal = 5; score = 0; timeLeft = 60; safeOpen = false;
+    shake = 0;
+
+    // traffic cars driving along roads
+    for (let n = 0; n < 26; n++) {
+      const horizontal = Math.random() < 0.5;
+      const lane = Math.floor(rand(0, GRID + 1));
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const pos = rand(0, WORLD);
+      const speed = rand(90, 190) * (0.6 + Math.random() * 0.6);
+      traffic.push({
+        horizontal, lane, dir, pos,
+        off: dir > 0 ? ROAD * 0.26 : -ROAD * 0.26,
+        speed, x: 0, y: 0, angle: 0, color: ['#4de1ff', '#ff6ec7', '#ffd166', '#9d8cff', '#5cf2a4'][n % 5],
+        len: rand(42, 58), wid: rand(24, 30)
+      });
+    }
+
+    // loot drops on random road points
+    const used = [];
+    for (let n = 0; n < 8; n++) {
+      let tries = 0, spot;
+      do {
+        const horiz = Math.random() < 0.5;
+        const i = Math.floor(rand(0, GRID + 1));
+        const along = rand(0, WORLD);
+        spot = horiz ? { x: along, y: roadCenterLine(i) } : { x: roadCenterLine(i), y: along };
+        tries++;
+      } while (tries < 40 && used.some(u => Math.hypot(u.x - spot.x, u.y - spot.y) < 260));
+      if (Math.hypot(spot.x - car.x, spot.y - car.y) < 320) { n--; continue; }
+      used.push(spot);
+      loot.push({ x: spot.x, y: spot.y, r: 20, got: false, bob: Math.random() * 6.28 });
+    }
+    camera = { x: car.x, y: car.y, z: 0.9 };
+    state = 'play';
+    document.getElementById('start').classList.add('hide');
+    document.getElementById('over').classList.add('hide');
+    document.getElementById('goal').textContent = goal;
+    document.getElementById('loot').textContent = 0;
+    document.getElementById('status').textContent = 'FREE';
+    document.getElementById('statusPill').classList.remove('warn');
+    toast('Grab 5 bags, then hit the safehouse', 2200);
+  }
+
+  // ---------- input ----------
+  const keys = Object.create(null);
+  window.addEventListener('keydown', e => {
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' ','Spacebar'].includes(e.key)) e.preventDefault();
+    keys[e.key.toLowerCase()] = true;
+    if (e.key === ' ') keys[' '] = true;
+    if (state !== 'play' && (e.key === 'Enter')) { if (state === 'menu') newGame(); else newGame(); }
+  });
+  window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; if (e.key === ' ') keys[' '] = false; });
+
+  // touch stick
+  const stickEl = document.getElementById('stick');
+  const nubEl = document.getElementById('nub');
+  const touch = { active: false, id: null, dx: 0, dy: 0, brake: false, nos: false };
+  function stickPos(e) {
+    const r = stickEl.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const t = e.touches ? e.touches[0] : e;
+    let dx = (t.clientX - cx) / (r.width / 2), dy = (t.clientY - cy) / (r.height / 2);
+    const m = Math.hypot(dx, dy);
+    if (m > 1) { dx /= m; dy /= m; }
+    touch.dx = dx; touch.dy = dy;
+    nubEl.style.transform = `translate(${dx * 34}px,${dy * 34}px)`;
+  }
+  function stickEnd() { touch.dx = 0; touch.dy = 0; touch.active = false; nubEl.style.transform = 'translate(0,0)'; }
+  stickEl.addEventListener('touchstart', e => { e.preventDefault(); touch.active = true; stickPos(e); }, { passive: false });
+  stickEl.addEventListener('touchmove', e => { e.preventDefault(); if (touch.active) stickPos(e); }, { passive: false });
+  stickEl.addEventListener('touchend', e => { e.preventDefault(); stickEnd(); }, { passive: false });
+  stickEl.addEventListener('touchcancel', e => { e.preventDefault(); stickEnd(); }, { passive: false });
+
+  const brakeEl = document.getElementById('brake');
+  const boostEl = document.getElementById('boost');
+  brakeEl.addEventListener('touchstart', e => { e.preventDefault(); touch.brake = true; }, { passive: false });
+  brakeEl.addEventListener('touchend', e => { e.preventDefault(); touch.brake = false; }, { passive: false });
+  boostEl.addEventListener('touchstart', e => { e.preventDefault(); touch.nos = true; }, { passive: false });
+  boostEl.addEventListener('touchend', e => { e.preventDefault(); touch.nos = false; }, { passive: false });
+
+  // show touch controls on touch devices
+  if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
+    document.getElementById('touch').classList.add('on');
+  }
+
+  document.getElementById('playBtn').addEventListener('click', newGame);
+  document.getElementById('againBtn').addEventListener('click', newGame);
+
+  // ---------- toast ----------
+  let toastT = 0;
+  const toastEl = document.getElementById('toast');
+  function toast(msg, ms = 1600) {
+    toastEl.textContent = msg; toastEl.classList.add('on'); toastT = ms / 1000;
+  }
+
+  // ---------- particles ----------
+  function burst(x, y, color, n = 14, power = 1) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.28, s = rand(40, 220) * power;
+      particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.3, 0.8), max: 0.8, color, size: rand(1.5, 3.6) });
+    }
+  }
+
+  // ---------- update ----------
+  function update(dt) {
+    if (state !== 'play') { updateParticles(dt); return; }
+
+    timeLeft -= dt;
+    if (timeLeft <= 0) { timeLeft = 0; endGame(false, 'TIME UP'); return; }
+
+    // ---- input axes ----
+    let up = (keys['w'] || keys['arrowup']) ? 1 : 0;
+    let down = (keys['s'] || keys['arrowdown']) ? 1 : 0;
+    let left = (keys['a'] || keys['arrowleft']) ? 1 : 0;
+    let right = (keys['d'] || keys['arrowright']) ? 1 : 0;
+    let brake = !!keys[' '] || touch.brake;
+    let nosKey = !!keys['shift'] || touch.nos;
+
+    if (touch.active || Math.hypot(touch.dx, touch.dy) > 0.08) {
+      // stick: y up = forward, x = steer
+      if (touch.dy < -0.15) up = 1; else if (touch.dy > 0.35) down = 1;
+      if (touch.dx < -0.15) left = 1; else if (touch.dx > 0.15) right = 1;
+    }
+
+    // ---- physics (arcade car) ----
+    const maxSpeed = 620 * (nosKey && car.nos > 0 && car.speed > 120 ? 1.45 : 1);
+    const accel = 780;
+    const turnRate = 3.1;
+
+    // throttle
+    if (up) car.speed += accel * dt;
+    else if (down) car.speed -= accel * 1.1 * dt;
+    else car.speed *= Math.pow(0.32, dt);   // coast friction
+
+    // braking
+    if (brake) car.speed *= Math.pow(0.02, dt);
+    else car.speed *= Math.pow(0.86, dt);
+
+    car.speed = clamp(car.speed, -220, maxSpeed);
+
+    // steering scales with speed
+    const grip = clamp(Math.abs(car.speed) / 180, 0, 1);
+    const steerInput = (right ? 1 : 0) - (left ? 1 : 0);
+    car.steer = lerp(car.steer, steerInput, clamp(dt * 12, 0, 1));
+    car.angle += car.steer * turnRate * grip * dt * (car.speed < 0 ? -1 : 1);
+
+    // nos
+    if (nosKey && car.nos > 0 && up) { car.nos = Math.max(0, car.nos - dt * 0.55); if (car.nos <= 0) car.nosCool = 2.2; }
+    else if (car.nosCool > 0) { car.nosCool -= dt; if (car.nosCool <= 0) car.nos = 1; }
+    else if (!nosKey) car.nos = Math.min(1, car.nos + dt * 0.12);
+
+    // drift slip
+    const heading = { x: Math.cos(car.angle), y: Math.sin(car.angle) };
+    const vel = { x: Math.cos(car.angle) * car.speed, y: Math.sin(car.angle) * car.speed };
+    car.slip = lerp(car.slip, brake ? 0.82 : 0.94, clamp(dt * 8, 0, 1));
+    car.vx = lerp(car.vx, vel.x, clamp(dt * 10, 0, 1));
+    car.vy = lerp(car.vy, vel.y, clamp(dt * 10, 0, 1));
+    car.x += car.vx * dt; car.y += car.vy * dt;
+
+    // world bounds
+    const pad = 26;
+    if (car.x < pad) { car.x = pad; car.vx = Math.abs(car.vx) * 0.4; }
+    if (car.x > WORLD - pad) { car.x = WORLD - pad; car.vx = -Math.abs(car.vx) * 0.4; }
+    if (car.y < pad) { car.y = pad; car.vy = Math.abs(car.vy) * 0.4; }
+    if (car.y > WORLD - pad) { car.y = WORLD - pad; car.vy = -Math.abs(car.vy) * 0.4; }
+
+    // ---- buildings (solid blocks) ----
+    for (let bx = 0; bx < GRID; bx++) for (let by = 0; by < GRID; by++) {
+      const x0 = blockOrigin(bx), y0 = blockOrigin(by), x1 = x0 + BLOCK, y1 = y0 + BLOCK;
+      const cx = clamp(car.x, x0, x1), cy = clamp(car.y, y0, y1);
+      const dx = car.x - cx, dy = car.y - cy;
+      const d2 = dx * dx + dy * dy;
+      const R = 22;
+      if (d2 < R * R) {
+        const d = Math.sqrt(d2) || 0.001;
+        const nx = dx / d, ny = dy / d;
+        car.x = cx + nx * R; car.y = cy + ny * R;
+        const vn = car.vx * nx + car.vy * ny;
+        if (vn < 0) { car.vx -= nx * vn * 1.5; car.vy -= ny * vn * 1.5; }
+        car.speed *= 0.55;
+        if (car.hitCool <= 0 && Math.abs(vn) > 90) { burst(car.x, car.y, '#ffd166', 8, 0.7); shake = 6; car.hitCool = 0.25; }
+      }
+    }
+    if (car.hitCool > 0) car.hitCool -= dt;
+
+    // ---- traffic ----
+    for (const t of traffic) {
+      t.pos += t.speed * t.dir * dt;
+      if (t.pos > WORLD) t.pos -= WORLD;
+      if (t.pos < 0) t.pos += WORLD;
+      if (t.horizontal) { t.x = t.pos; t.y = roadCenterLine(t.lane) + t.off; t.angle = t.dir > 0 ? 0 : Math.PI; }
+      else { t.x = roadCenterLine(t.lane) + t.off; t.y = t.pos; t.angle = t.dir > 0 ? Math.PI / 2 : -Math.PI / 2; }
+    }
+    for (const t of traffic) {
+      const dx = car.x - t.x, dy = car.y - t.y;
+      if (dx * dx + dy * dy < 40 * 40) {
+        // simple circle collision
+        const d = Math.hypot(dx, dy) || 0.001;
+        const nx = dx / d, ny = dy / d;
+        const push = 40 - d;
+        car.x += nx * push; car.y += ny * push;
+        const vn = car.vx * nx + car.vy * ny;
+        if (vn < 0) { car.vx -= nx * vn * 1.7; car.vy -= ny * vn * 1.7; car.speed *= 0.35; }
+        if (car.hitCool <= 0) {
+          burst((car.x + t.x) / 2, (car.y + t.y) / 2, '#ff2d95', 16, 1);
+          shake = 12; car.hitCool = 0.5;
+          timeLeft = Math.max(0, timeLeft - 1.5);
+          toast('TRAFFIC HIT −1.5s', 900);
+        }
+      }
+    }
+
+    // ---- loot ----
+    for (const l of loot) {
+      if (l.got) continue;
+      l.bob += dt * 3;
+      if (Math.hypot(car.x - l.x, car.y - l.y) < l.r + 26) {
+        l.got = true; score++;
+        document.getElementById('loot').textContent = score;
+        burst(l.x, l.y, '#ffd166', 22, 1.2);
+        if (score >= goal) {
+          safeOpen = true;
+          document.getElementById('status').textContent = 'GO TO SAFEHOUSE';
+          document.getElementById('statusPill').classList.add('warn');
+          toast('ALL BAGS! GET TO THE SAFEHOUSE', 2400);
+        } else {
+          toast('BAG ' + score + '/' + goal, 900);
+        }
+      }
+    }
+
+    // ---- safehouse ----
+    if (safeOpen && Math.hypot(car.x - SAFEHOUSE.x, car.y - SAFEHOUSE.y) < SAFEHOUSE.r + 20) {
+      endGame(true, 'HEIST COMPLETE');
+      return;
+    }
+
+    // ---- camera ----
+    const lookAhead = 0.18;
+    const tx = car.x + car.vx * lookAhead, ty = car.y + car.vy * lookAhead;
+    camera.x = lerp(camera.x, tx, clamp(dt * 4, 0, 1));
+    camera.y = lerp(camera.y, ty, clamp(dt * 4, 0, 1));
+    camera.z = lerp(camera.z, 0.78, clamp(dt * 2, 0, 1));
+    if (shake > 0) shake = Math.max(0, shake - dt * 40);
+
+    updateParticles(dt);
+    if (toastT > 0) { toastT -= dt; if (toastT <= 0) toastEl.classList.remove('on'); }
+    document.getElementById('timer').textContent = timeLeft.toFixed(1);
+    document.getElementById('timer').classList.toggle('low', timeLeft < 12);
+  }
+
+  function updateParticles(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.vx *= Math.pow(0.12, dt); p.vy *= Math.pow(0.12, dt);
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  function endGame(won, title) {
+    state = 'over';
+    const bonus = won ? Math.round(timeLeft * 25) : 0;
+    const total = score * 100 + bonus;
+    if (total > best) best = total;
+    document.getElementById('overTitle').textContent = title;
+    document.getElementById('overTitle').style.color = won ? '#00f0ff' : '#ff2d95';
+    document.getElementById('overTitle').style.textShadow = won
+      ? '0 0 12px #00f0ff,0 0 38px rgba(0,240,255,.55)'
+      : '0 0 12px #ff2d95,0 0 38px rgba(255,45,149,.55)';
+    document.getElementById('stats').innerHTML =
+      `Bags collected: <b>${score}</b><br>` +
+      `Time left: <b>${timeLeft.toFixed(1)}s</b><br>` +
+      `Score: <b>${total}</b><br>` +
+      `Best: <b>${best}</b>`;
+    document.getElementById('over').classList.remove('hide');
+  }
+
+  // ---------- render ----------
+  function draw() {
+    // background
+    ctx.fillStyle = '#05060a';
+    ctx.fillRect(0, 0, W, H);
+
+    const z = camera.z;
+    const camX = camera.x + (shake ? rand(-shake, shake) : 0);
+    const camY = camera.y + (shake ? rand(-shake, shake) : 0);
+
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.scale(z, z);
+    ctx.translate(-camX, -camY);
+
+    const viewL = camX - W / (2 * z) - 200, viewR = camX + W / (2 * z) + 200;
+    const viewT = camY - H / (2 * z) - 200, viewB = camY + H / (2 * z) + 200;
+
+    // roads: draw as dark asphalt base with neon center dashes
+    ctx.fillStyle = '#0a0f18';
+    ctx.fillRect(viewL, viewT, viewR - viewL, viewB - viewT);
+
+    // lane dashes
+    ctx.strokeStyle = 'rgba(0,240,255,.16)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([26, 30]);
+    for (let i = 0; i <= GRID; i++) {
+      const c = roadCenterLine(i);
+      // horizontal road
+      ctx.beginPath(); ctx.moveTo(viewL, c); ctx.lineTo(viewR, c); ctx.stroke();
+      // vertical road
+      ctx.beginPath(); ctx.moveTo(c, viewT); ctx.lineTo(c, viewB); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // buildings
+    for (let bx = 0; bx < GRID; bx++) for (let by = 0; by < GRID; by++) {
+      const x0 = blockOrigin(bx), y0 = blockOrigin(by);
+      if (x0 > viewR || x0 + BLOCK < viewL || y0 > viewB || y0 + BLOCK < viewT) continue;
+      const hue = (bx * 37 + by * 91) % 360;
+      ctx.fillStyle = `hsl(${180 + (hue % 60)}, 30%, 9%)`;
+      roundRect(ctx, x0, y0, BLOCK, BLOCK, 14); ctx.fill();
+      ctx.strokeStyle = `hsla(${190 + (hue % 40)}, 90%, 60%, .28)`;
+      ctx.lineWidth = 2;
+      roundRect(ctx, x0, y0, BLOCK, BLOCK, 14); ctx.stroke();
+      // windows
+      ctx.fillStyle = `hsla(${180 + (hue % 70)}, 80%, 65%, .07)`;
+      const step = 46;
+      for (let wx = x0 + 24; wx < x0 + BLOCK - 30; wx += step) {
+        for (let wy = y0 + 24; wy < y0 + BLOCK - 30; wy += step) {
+          if (((wx * 7 + wy * 13 + bx * 3 + by * 5) % 11) < 6) ctx.fillRect(wx, wy, 22, 22);
+        }
+      }
+    }
+
+    // safehouse
+    const shPulse = 0.55 + 0.45 * Math.sin(performance.now() / 320);
+    ctx.save();
+    ctx.globalAlpha = safeOpen ? 1 : 0.32;
+    ctx.beginPath(); ctx.arc(SAFEHOUSE.x, SAFEHOUSE.y, SAFEHOUSE.r, 0, 6.283);
+    ctx.fillStyle = `rgba(255,45,149,${0.12 + (safeOpen ? 0.12 * shPulse : 0)})`; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#ff2d95';
+    ctx.shadowColor = '#ff2d95'; ctx.shadowBlur = safeOpen ? 26 : 8;
+    ctx.stroke(); ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffd9ea'; ctx.font = 'bold 15px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(safeOpen ? 'SAFEHOUSE — GO' : 'SAFEHOUSE', SAFEHOUSE.x, SAFEHOUSE.y + 5);
+    ctx.restore();
+
+    // loot bags
+    for (const l of loot) {
+      if (l.got) continue;
+      const b = Math.sin(l.bob) * 4;
+      ctx.save();
+      ctx.translate(l.x, l.y + b);
+      ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 22;
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath(); ctx.arc(0, 0, 13, 0, 6.283); ctx.fill();
+      ctx.fillStyle = '#7a5a00'; ctx.font = 'bold 14px system-ui'; ctx.textAlign = 'center';
+      ctx.fillText('$', 0, 5);
+      ctx.restore();
+    }
+
+    // traffic cars
+    for (const t of traffic) {
+      if (t.x < viewL - 80 || t.x > viewR + 80 || t.y < viewT - 80 || t.y > viewB + 80) continue;
+      drawCar(t.x, t.y, t.angle, t.color, t.len, t.wid, false);
+    }
+
+    // particles
+    for (const p of particles) {
+      ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    }
+    ctx.globalAlpha = 1;
+
+    // player car
+    drawCar(car.x, car.y, car.angle, '#00f0ff', 58, 30, true);
+
+    // nos trail
+    if (car.nos < 0.99 && Math.abs(car.speed) > 150) {
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = '#ffd166';
+      const bx = car.x - Math.cos(car.angle) * 34, by = car.y - Math.sin(car.angle) * 34;
+      ctx.beginPath(); ctx.arc(bx, by, rand(5, 11), 0, 6.283); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.restore();
+
+    // vignette
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.32, W / 2, H / 2, Math.max(W, H) * 0.78);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(1, 'rgba(0,0,0,.72)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+    // scanlines
+    ctx.globalAlpha = 0.06; ctx.fillStyle = '#00f0ff';
+    for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 1);
+    ctx.globalAlpha = 1;
+  }
+
+  function drawCar(x, y, angle, color, len, wid, isPlayer) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    // shadow/glow
+    ctx.shadowColor = color; ctx.shadowBlur = isPlayer ? 24 : 10;
+    ctx.fillStyle = color;
+    roundRect(ctx, -len / 2, -wid / 2, len, wid, 8); ctx.fill();
+    ctx.shadowBlur = 0;
+    // cabin
+    ctx.fillStyle = 'rgba(4,10,18,.72)';
+    roundRect(ctx, -len * 0.16, -wid * 0.32, len * 0.42, wid * 0.64, 5); ctx.fill();
+    // headlights
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(len / 2 - 4, -wid / 2 + 4, 4, 5);
+    ctx.fillRect(len / 2 - 4, wid / 2 - 9, 4, 5);
+    ctx.restore();
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  // ---------- loop ----------
+  let last = performance.now();
+  function loop(now) {
+    let dt = (now - last) / 1000;
+    last = now;
+    if (dt > 0.05) dt = 0.05;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // initial menu scene
+  newGame(); state = 'menu';
+  document.getElementById('start').classList.remove('hide');
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
